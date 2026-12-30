@@ -12,7 +12,11 @@ def parse_python_file(file_path: Path) -> list[dict]:
     for node in ast.walk(tree):
         if isinstance(
             node,
-            (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+            (
+                ast.FunctionDef,
+                ast.AsyncFunctionDef,
+                ast.ClassDef,
+            ),
         ):
             start_line = node.lineno
 
@@ -25,6 +29,27 @@ def parse_python_file(file_path: Path) -> list[dict]:
                 "start_line": start_line,
                 "end_line": node.end_lineno,
             })
+
+    # 提取模块级变量
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    symbols.append({
+                        "name": target.id,
+                        "type": "Assign",
+                        "start_line": node.lineno,
+                        "end_line": node.end_lineno,
+                    })
+
+        elif isinstance(node, ast.AnnAssign):
+            if isinstance(node.target, ast.Name):
+                symbols.append({
+                    "name": node.target.id,
+                    "type": "AnnAssign",
+                    "start_line": node.lineno,
+                    "end_line": node.end_lineno,
+                })
 
     return symbols
 
