@@ -1,12 +1,13 @@
 """在另一个终端运行 uv run python -m evals.watch 。默认查询本地代码。"""
 
 import json
+import os
 import sys
 from getpass import getpass
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-BASE = "http://127.0.0.1:8000"
+BASE = os.getenv("REPOAGENT_API_URL", "http://127.0.0.1:8000").rstrip("/")
 
 
 def main():

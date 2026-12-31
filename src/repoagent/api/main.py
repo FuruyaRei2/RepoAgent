@@ -16,6 +16,7 @@ from openai import APIError, APITimeoutError
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from redis import RedisError
 from sqlalchemy.exc import SQLAlchemyError
+from starlette.datastructures import State
 
 from repoagent.agent.explore import build_tools
 from repoagent.agent.reliable import run
@@ -70,29 +71,31 @@ class AgentResponse(BaseModel):
 async def lifespan(app: FastAPI):
     # 线程池会在日志关闭之前完成剩余任务。
     with file_logging():
-        async with resources(app):
+        if settings.repoagent_db:
+            app.state.jwt_key = SigningKey().jwt_secret
+        async with resources(app.state):
             yield
 
 
 @asynccontextmanager
-async def resources(app: FastAPI):
-    app.state.registry = build_tools(ROOT)
-    app.state.cache = RepoCache()
-    app.state.tasks = None
-    app.state.redis = None
+async def resources(state: State):
+    """API 和独立 Worker 共用同一套执行逻辑，各自持有连接和消费线程。"""
+    state.registry = build_tools(ROOT)
+    state.cache = RepoCache()
+    state.tasks = None
+    state.redis = None
     # 显式启用持久化，保留旧的纯内存启动方式和离线测试。
-    app.state.history = None
+    state.history = None
     try:
         if settings.repoagent_db:
-            app.state.jwt_key = SigningKey().jwt_secret
-            app.state.history = TaskHistory()
-            await asyncio.to_thread(app.state.history.check)
+            state.history = TaskHistory()
+            await asyncio.to_thread(state.history.check)
         if settings.repoagent_redis_url is None:
-            app.state.tasks = TaskStore(workers=2, max_pending=8, keep=100)
+            state.tasks = TaskStore(workers=2, max_pending=8, keep=100)
         else:
-            if app.state.history is None:
+            if state.history is None:
                 raise RuntimeError("启用 Redis 需要 REPOAGENT_DB=1 和用户认证")
-            app.state.redis = connect(settings.repoagent_redis_url.get_secret_value())
+            state.redis = connect(settings.repoagent_redis_url.get_secret_value())
 
             def consume(task_id, job, stream_answer):
                 url = (
@@ -103,21 +106,19 @@ async def resources(app: FastAPI):
                 body = TaskRequest(
                     question=job.question, repo_url=url, stream_answer=stream_answer
                 )
-                run_saved(body, app.state, task_id)
+                run_saved(body, state, task_id)
 
-            app.state.tasks = RedisQueue(app.state.redis, app.state.history, consume)
-            await asyncio.to_thread(
-                app.state.tasks.start, settings.repoagent_queue_workers
-            )
+            state.tasks = RedisQueue(state.redis, state.history, consume)
+            await asyncio.to_thread(state.tasks.start, settings.repoagent_queue_workers)
         yield
     finally:
         # 等待已接收的任务完成，不阻塞事件循环。
-        if app.state.tasks is not None:
-            await asyncio.to_thread(app.state.tasks.close)
-        if app.state.redis is not None:
-            await asyncio.to_thread(app.state.redis.close)
-        if app.state.history is not None:
-            await asyncio.to_thread(app.state.history.close)
+        if state.tasks is not None:
+            await asyncio.to_thread(state.tasks.close)
+        if state.redis is not None:
+            await asyncio.to_thread(state.redis.close)
+        if state.history is not None:
+            await asyncio.to_thread(state.history.close)
 
 
 app = FastAPI(title="RepoAgent API", lifespan=lifespan)

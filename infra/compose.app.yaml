@@ -1,0 +1,58 @@
+# 与 compose.yaml 一起加载，沿用已有的 PostgreSQL 和 Redis 数据卷。
+x-app: &app
+  image: repoagent:1.0
+  depends_on:
+    db:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+  stop_grace_period: 2m
+
+x-models: &models
+  type: bind
+  source: ../data/models/bge
+  target: /app/data/models/bge
+  read_only: true
+  bind:
+    create_host_path: false
+
+x-env: &env
+  REPOAGENT_DB: "1"
+  POSTGRES_HOST: db
+  POSTGRES_PORT: "5432"
+  REPOAGENT_REDIS_URL: "redis://:${REDIS_PASSWORD:?missing password}@redis:6379/0"
+
+services:
+  api:
+    <<: *app
+    env_file: [../.env, .env.postgres, .env.jwt]
+    environment:
+      <<: *env
+      REPOAGENT_QUEUE_WORKERS: "0"
+    ports:
+      - "127.0.0.1:8001:8000"
+    volumes:
+      - *models
+      - api_logs:/app/logs
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/health', timeout=2).close()"]
+      interval: 15s
+      timeout: 4s
+      start_period: 30s
+      start_interval: 2s
+      retries: 3
+
+  worker:
+    <<: *app
+    env_file: [../.env, .env.postgres]
+    environment:
+      <<: *env
+      REPOAGENT_QUEUE_WORKERS: "2"
+    volumes:
+      - *models
+      - worker_logs:/app/logs
+    command: ["python", "-m", "repoagent.worker"]
+
+volumes:
+  api_logs:
+  worker_logs:

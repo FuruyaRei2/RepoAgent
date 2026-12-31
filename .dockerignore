@@ -1,0 +1,6 @@
+# Only send the locked dependencies and Python source to the builder.
+**
+!pyproject.toml
+!uv.lock
+!src/**/*.py
+**/__pycache__
