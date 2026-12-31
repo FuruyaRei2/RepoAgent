@@ -14,13 +14,16 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 from openai import APIError, APITimeoutError
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+from redis import RedisError
 from sqlalchemy.exc import SQLAlchemyError
 
 from repoagent.agent.explore import build_tools
 from repoagent.agent.reliable import run
-from repoagent.api.auth import OwnedTask, Principal, SigningKey, router
+from repoagent.api.auth import OwnedTask, SigningKey, router
 from repoagent.api.github import RepoBusy, RepoCache, repo_id
 from repoagent.api.history import TaskHistory
+from repoagent.api.rate_limit import LimitedUser
+from repoagent.api.redis_queue import RedisQueue, connect
 from repoagent.api.tasks import QueueBusy, TaskStore
 from repoagent.core.config import settings
 from repoagent.core.logger import (
@@ -75,7 +78,8 @@ async def lifespan(app: FastAPI):
 async def resources(app: FastAPI):
     app.state.registry = build_tools(ROOT)
     app.state.cache = RepoCache()
-    app.state.tasks = TaskStore(workers=2, max_pending=8, keep=100)
+    app.state.tasks = None
+    app.state.redis = None
     # 显式启用持久化，保留旧的纯内存启动方式和离线测试。
     app.state.history = None
     try:
@@ -83,10 +87,35 @@ async def resources(app: FastAPI):
             app.state.jwt_key = SigningKey().jwt_secret
             app.state.history = TaskHistory()
             await asyncio.to_thread(app.state.history.check)
+        if settings.repoagent_redis_url is None:
+            app.state.tasks = TaskStore(workers=2, max_pending=8, keep=100)
+        else:
+            if app.state.history is None:
+                raise RuntimeError("启用 Redis 需要 REPOAGENT_DB=1 和用户认证")
+            app.state.redis = connect(settings.repoagent_redis_url.get_secret_value())
+
+            def consume(task_id, job, stream_answer):
+                url = (
+                    None
+                    if job.repo_id == "local"
+                    else f"https://github.com/{job.repo_id}"
+                )
+                body = TaskRequest(
+                    question=job.question, repo_url=url, stream_answer=stream_answer
+                )
+                run_saved(body, app.state, task_id)
+
+            app.state.tasks = RedisQueue(app.state.redis, app.state.history, consume)
+            await asyncio.to_thread(
+                app.state.tasks.start, settings.repoagent_queue_workers
+            )
         yield
     finally:
         # 等待已接收的任务完成，不阻塞事件循环。
-        await asyncio.to_thread(app.state.tasks.close)
+        if app.state.tasks is not None:
+            await asyncio.to_thread(app.state.tasks.close)
+        if app.state.redis is not None:
+            await asyncio.to_thread(app.state.redis.close)
         if app.state.history is not None:
             await asyncio.to_thread(app.state.history.close)
 
@@ -125,7 +154,7 @@ def health():
 
 
 @app.post("/agent/run", response_model=AgentResponse)
-def run_agent(body: AgentRequest, request: Request, user_id: Principal):
+def run_agent(body: AgentRequest, request: Request, user_id: LimitedUser):
     task_id = uuid4().hex
     state = request.app.state
     try:
@@ -135,10 +164,10 @@ def run_agent(body: AgentRequest, request: Request, user_id: Principal):
         raise HTTPException(503, "任务数据库暂不可用") from exc
 
 
-def prepare_task(body, state, task_id, user_id):
+def prepare_task(body, state, task_id, user_id, *, enqueue=None):
     if state.history is not None:
         key = repo_id(body.repo_url) if body.repo_url else "local"
-        state.history.create(task_id, key, body.question, user_id)
+        state.history.create(task_id, key, body.question, user_id, enqueue=enqueue)
 
 
 def run_saved(body, state, task_id):
@@ -192,7 +221,7 @@ def execute(body: AgentRequest, state, request_id: str) -> AgentResponse:
     def emit(kind, **fields):
         state.tasks.publish(request_id, kind, **fields)
 
-    background = state.tasks.get(request_id) is not None
+    background = isinstance(body, TaskRequest)
     if background:
         emit("running", stage="prepare_repository")
     if body.repo_url:
@@ -257,22 +286,32 @@ class TaskStatus(BaseModel):
 
 @app.post("/agent/tasks", status_code=202)
 def submit_task(
-    body: TaskRequest, request: Request, user_id: Principal
+    body: TaskRequest, request: Request, user_id: LimitedUser
 ) -> dict[str, str]:
     state = request.app.state
     created = None
 
-    def prepare(tid):
+    def prepare(tid, *, enqueue=None):
         nonlocal created
-        prepare_task(body, state, tid, user_id)
+        prepare_task(body, state, tid, user_id, enqueue=enqueue)
         created = tid
         with task_scope(tid):
             record("task.queued")
 
     try:
-        task_id = state.tasks.submit(
-            lambda tid: run_saved(body, state, tid), prepare=prepare
-        )
+        if state.redis is not None:
+            task_id = uuid4().hex
+            prepare(
+                task_id,
+                enqueue=lambda: state.tasks.enqueue(task_id, body.stream_answer),
+            )
+        else:
+            task_id = state.tasks.submit(
+                lambda tid: run_saved(body, state, tid), prepare=prepare
+            )
+    except RedisError as exc:
+        record("queue.unavailable", logging.ERROR, error_type=type(exc).__name__)
+        raise HTTPException(503, "任务队列暂不可用") from exc
     except SQLAlchemyError as exc:
         raise HTTPException(503, "任务数据库暂不可用") from exc
     except RuntimeError as exc:
@@ -292,7 +331,7 @@ def get_task(request: Request, key: OwnedTask):
     state = request.app.state
     with task_scope(key):
         record("task.lookup")
-    future = state.tasks.get(key)
+    future = state.tasks.get(key) if state.redis is None else None
     if future is not None:
         return describe(key, future)
 
@@ -328,23 +367,42 @@ def frame(number, event):
     return f"id: {number}\nevent: {event['kind']}\ndata: {data}\n\n"
 
 
-async def stream(task_id, source, cursor):
+async def read_events(task_id, source, cursor):
+    if isinstance(source, RedisQueue):
+        try:
+            result = await asyncio.to_thread(source.read, task_id, cursor)
+        except (RedisError, SQLAlchemyError) as exc:
+            raise HTTPException(503, "任务事件暂不可用") from exc
+        if result is None:
+            raise HTTPException(404, "任务事件不存在或已过期")
+        batch, status = result
+        return batch, TaskStatus.model_validate(status) if status else None
+
     future, read = source
+    batch, done = read(cursor)
+    return batch, describe(task_id, future) if done else None
+
+
+async def stream(task_id, source, cursor):
     idle = 0
     while True:
-        batch, done = read(cursor)
+        try:
+            batch, status = await read_events(task_id, source, cursor)
+        except HTTPException as exc:
+            # 响应头已发出。结束本次连接，客户端可用原游标恢复。
+            record("task.stream_closed", logging.WARNING, status_code=exc.status_code)
+            return
         for event in batch:
             cursor += 1
             yield frame(cursor, event)
-        if done:
-            status = describe(task_id, future)
+        if status is not None:
             yield frame(cursor + 1, {"kind": status.status, **status.model_dump()})
             return
         idle = 0 if batch else idle + 1
         if idle >= 150:
             yield ": keep-alive\n\n"
             idle = 0
-        # 每 100ms 检查进程内日志，等待时让出事件循环。
+        # 等待新事件时让出事件循环。
         await asyncio.sleep(0.1)
 
 
@@ -353,15 +411,16 @@ async def task_events(request: Request, key: OwnedTask):
     task_id = key
     with task_scope(key):
         record("task.subscribe")
-    source = request.app.state.tasks.stream_source(task_id)
+    tasks = request.app.state.tasks
+    source = tasks if isinstance(tasks, RedisQueue) else tasks.stream_source(task_id)
     if source is None:
         raise HTTPException(404, "任务不存在或已被淘汰")
     raw = request.headers.get("last-event-id", "0")
     if not raw.isascii() or not raw.isdecimal() or len(raw) > 12:
         raise HTTPException(400, "无效的事件编号")
     cursor = int(raw)
-    events, done = source[1](0)
-    if done and cursor == len(events) + 1:
+    events, status = await read_events(task_id, source, 0)
+    if status is not None and cursor == len(events) + 1:
         return Response(status_code=204)
     if cursor > len(events):
         raise HTTPException(400, "事件编号超出范围")

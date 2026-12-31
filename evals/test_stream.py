@@ -23,7 +23,7 @@ def response(parts, finish):
 
 class StreamTest(unittest.TestCase):
     def test_api(self):
-        self.enterContext(patch.object(main.settings, "repoagent_db", False))
+        self.enterContext(patch.multiple(main.settings, repoagent_db=False, repoagent_redis_url=None))
         replies = iter([
             response([
                 {"tool_calls": [{"index": 0, "type": "function", "id": "a",

@@ -9,7 +9,7 @@ from repoagent.api import main
 
 class ApiTest(unittest.TestCase):
     def setUp(self):
-        self.enterContext(patch.object(main.settings, "repoagent_db", False))
+        self.enterContext(patch.multiple(main.settings, repoagent_db=False, repoagent_redis_url=None))
         self.enterContext(patch.object(main, "build_tools"))
         factory = self.enterContext(patch.object(main, "LLMClient"))
         self.llm = factory.return_value

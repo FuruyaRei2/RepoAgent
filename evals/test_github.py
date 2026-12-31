@@ -19,7 +19,7 @@ def fake_git(folder, *args):
 
 class GithubTest(unittest.TestCase):
     def setUp(self):
-        self.enterContext(patch.object(main.settings, "repoagent_db", False))
+        self.enterContext(patch.multiple(main.settings, repoagent_db=False, repoagent_redis_url=None))
         self.enterContext(patch.object(main, "build_tools"))
         self.enterContext(patch.object(main, "LLMClient")).return_value.get_usage.return_value = {}
         self.git = self.enterContext(patch.object(github, "git", side_effect=fake_git))

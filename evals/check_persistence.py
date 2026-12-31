@@ -38,7 +38,7 @@ def verify():
 
     try:
         with (
-            patch.object(main.settings, "repoagent_db", True),
+            patch.multiple(main.settings, repoagent_db=True, repoagent_redis_url=None),
             patch.dict("os.environ", {"JWT_SECRET": token_hex(32)}),
             patch.object(history, "make_sessions", isolated_sessions),
             patch.object(

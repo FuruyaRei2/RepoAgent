@@ -9,7 +9,7 @@ from repoagent.api.tasks import TaskStore
 
 class TaskTest(unittest.TestCase):
     def setUp(self):
-        self.enterContext(patch.object(main.settings, "repoagent_db", False))
+        self.enterContext(patch.multiple(main.settings, repoagent_db=False, repoagent_redis_url=None))
         self.enterContext(patch.object(main, "build_tools"))
         self.execute = self.enterContext(patch.object(main, "execute"))
         store = TaskStore(workers=1, max_pending=1, keep=2)

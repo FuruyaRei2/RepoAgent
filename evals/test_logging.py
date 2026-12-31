@@ -23,7 +23,7 @@ def read(path):
 def example(folder):
     with (
         patch.dict(os.environ, {"REPOAGENT_LOG_DIR": str(folder)}),
-        patch.object(main.settings, "repoagent_db", False),
+        patch.multiple(main.settings, repoagent_db=False, repoagent_redis_url=None),
         patch.object(main, "build_tools") as build,
         patch.object(main, "LLMClient") as factory,
         TestClient(main.app) as client,
@@ -98,7 +98,7 @@ class LoggingTest(unittest.TestCase):
             raise RuntimeError("sensitive message")
 
         with (
-            patch.object(main.settings, "repoagent_db", False),
+            patch.multiple(main.settings, repoagent_db=False, repoagent_redis_url=None),
             patch.object(main, "build_tools"),
             patch.object(main, "execute", side_effect=fail),
             TestClient(main.app) as client,
@@ -118,7 +118,7 @@ class LoggingTest(unittest.TestCase):
 
     def test_unhandled_exception_keeps_trace(self):
         with (
-            patch.object(main.settings, "repoagent_db", False),
+            patch.multiple(main.settings, repoagent_db=False, repoagent_redis_url=None),
             patch.object(main, "build_tools"),
             patch.object(main, "execute", side_effect=RuntimeError("private error")),
             TestClient(main.app, raise_server_exceptions=False) as client,

@@ -85,7 +85,7 @@ class ConcurrencyTest(unittest.TestCase):
             task.result(timeout=8)
 
     def test_http_busy(self):
-        self.enterContext(patch.object(main.settings, "repoagent_db", False))
+        self.enterContext(patch.multiple(main.settings, repoagent_db=False, repoagent_redis_url=None))
         with patch.object(main, "build_tools"), TestClient(main.app) as client:
             with patch.object(main.app.state.cache, "get", side_effect=github.RepoBusy):
                 result = client.post("/agent/run", json={
