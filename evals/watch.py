@@ -1,6 +1,9 @@
 """在另一个终端运行 uv run python -m evals.watch 。默认查询本地代码。"""
+
 import json
 import sys
+from getpass import getpass
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 BASE = "http://127.0.0.1:8000"
@@ -8,16 +11,33 @@ BASE = "http://127.0.0.1:8000"
 
 def main():
     question = " ".join(sys.argv[1:]) or "本项目如何识别异步函数？请引用源码。"
+    headers = {}
+    if "--login" in sys.argv[1:]:
+        question = (
+            " ".join(a for a in sys.argv[1:] if a != "--login")
+            or "本项目如何识别异步函数？"
+        )
+        credentials = {"username": input("用户名："), "password": getpass("密码：")}
+        login = Request(
+            BASE + "/auth/login",
+            data=json.dumps(credentials).encode(),
+            headers={"Content-Type": "application/json"},
+        )
+        with urlopen(login, timeout=10) as response:
+            headers["Authorization"] = "Bearer " + json.load(response)["access_token"]
     request = Request(
         BASE + "/agent/tasks",
         data=json.dumps({"question": question, "stream_answer": True}).encode(),
-        headers={"Content-Type": "application/json"},
+        headers={**headers, "Content-Type": "application/json"},
     )
     with urlopen(request, timeout=10) as response:
         task = json.load(response)
+        print("追踪编号", response.headers.get("X-Trace-ID"), flush=True)
     print("任务编号", task["task_id"], flush=True)
     preview = ""
-    with urlopen(BASE + task["events_url"], timeout=35) as response:
+    with urlopen(
+        Request(BASE + task["events_url"], headers=headers), timeout=35
+    ) as response:
         for line in response:
             if not line.startswith(b"data:"):
                 continue
@@ -44,4 +64,13 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except HTTPError as exc:
+        if trace := exc.headers.get("X-Trace-ID"):
+            print("追踪编号", trace, flush=True)
+        if exc.code == 401:
+            raise SystemExit(
+                "需要有效账号，使用 uv run python -m evals.watch --login 并输入正确的用户名和密码。"
+            ) from None
+        raise SystemExit(f"HTTP {exc.code}") from None

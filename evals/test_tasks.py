@@ -9,6 +9,7 @@ from repoagent.api.tasks import TaskStore
 
 class TaskTest(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.object(main.settings, "repoagent_db", False))
         self.enterContext(patch.object(main, "build_tools"))
         self.execute = self.enterContext(patch.object(main, "execute"))
         store = TaskStore(workers=1, max_pending=1, keep=2)
@@ -59,6 +60,20 @@ class TaskTest(unittest.TestCase):
         response = self.client.post("/agent/tasks", json={"question": " "})
         self.assertEqual(response.status_code, 422)
         self.execute.assert_not_called()
+
+    def test_prepare_failure_releases_slot(self):
+        store = TaskStore(workers=1, max_pending=0)
+        self.addCleanup(store.close)
+
+        def failed_write(task_id):
+            raise RuntimeError("模拟写入失败")
+
+        with self.assertRaisesRegex(RuntimeError, "模拟写入失败"):
+            store.submit(self.execute, prepare=failed_write)
+        self.execute.assert_not_called()
+        self.assertFalse(store.logs)
+        task_id = store.submit(lambda tid: tid)
+        self.assertEqual(store.get(task_id).result(timeout=2), task_id)
 
     def test_eviction(self):
         store = TaskStore(workers=1, keep=1)

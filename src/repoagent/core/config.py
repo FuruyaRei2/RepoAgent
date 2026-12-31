@@ -11,6 +11,7 @@ class Settings(BaseSettings):
     llm_api_key: SecretStr
     llm_base_url: str
     llm_model: str
+    repoagent_db: bool = False
 
     model_config = SettingsConfigDict(
         env_file=ROOT_DIR / ".env",
