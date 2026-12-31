@@ -1,0 +1,9 @@
+{"id":"E01","level":"easy","question":"仓库克隆使用哪个方法？depth 参数是多少？","gold":["Repo.clone_from","depth=1","loader.py"]}
+{"id":"E02","level":"easy","question":"扫描仓库允许哪些文件扩展名？对应的常量叫什么？","gold":["ALLOWED_EXTENSIONS",".py","scanner.py"]}
+{"id":"E03","level":"easy","question":"项目使用哪个方法将 Python 源码转换成抽象语法树？","gold":["ast.parse","parser.py"]}
+{"id":"M01","level":"medium","question":"扫描器如何遍历目录、过滤忽略目录和跳过符号链接？请列出对应方法和常量。","gold":["os.walk","IGNORE_DIRS","is_symlink","scanner.py"]}
+{"id":"M02","level":"medium","question":"解析器如何处理带装饰器的函数？使用了哪些 AST 节点属性确定起止行？","gold":["decorator_list","lineno","end_lineno","parser.py"]}
+{"id":"M03","level":"medium","question":"代码块使用什么函数去重？使用哪个属性作为唯一标识？","gold":["deduplicate_chunks","chunk_id","chunker.py"]}
+{"id":"H01","level":"hard","question":"从仓库克隆到生成代码块，依次涉及哪些核心函数？分别在哪些文件中？","gold":["clone_repository","scan_repository","parse_python_file","chunk_python_file","loader.py","scanner.py","parser.py","chunker.py"]}
+{"id":"H02","level":"hard","question":"代码块的唯一标识如何生成？列出参与计算的四个字段、哈希算法以及执行去重的函数。","gold":["file_path","start_line","end_line","content","sha256","deduplicate_chunks","models.py","chunker.py"]}
+{"id":"H03","level":"hard","question":"项目如何从 Python 源码中提取异步函数，并根据起止行生成 CodeChunk？列出相关函数和 AST 类型。","gold":["AsyncFunctionDef","parse_python_file","chunk_python_file","CodeChunk","parser.py","chunker.py"]}

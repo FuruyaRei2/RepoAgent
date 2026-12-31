@@ -50,6 +50,26 @@ class LLMClient:
 
         return response.choices[0].message
 
+    def stream_message(self, messages, tools, on_text):
+        """文本增量交给回调，工具参数交给 SDK 拼装。"""
+        options = {"tools": tools, "tool_choice": "auto"} if tools else {}
+        with self.client.chat.completions.stream(
+            model=self.model,
+            messages=messages,
+            stream_options={"include_usage": True},
+            **options,
+        ) as stream:
+            for event in stream:
+                if event.type == "content.delta":
+                    on_text(event.delta)
+            response = stream.get_final_completion()
+
+        self._record_usage(response)
+        choice = response.choices[0]
+        if choice.finish_reason not in {"stop", "tool_calls"}:
+            raise ValueError("模型流未正常结束")
+        return choice.message
+
     def get_usage(self) -> dict:
         return {
             "prompt_tokens": self.prompt_tokens,
